@@ -1,9 +1,9 @@
 /**
  * Secret refusal, strict base64 inspection, and OpenCode MCP metadata helpers
- * for the Multiplayer Outpost OpenCode plugin.
+ * for the Multiplayer Outpost OpenCode plugin (OpenCode v1 >= 1.18.29 & v2 >= 2.0).
  *
  * Kept in a separate module from `src/index.ts` so `src/index.ts` exports ONLY
- * the OpenCode plugin initializer function (required by OpenCode 1.2.27 & 1.18.15+).
+ * the default OpenCode plugin object `{ id, setup, server }`.
  */
 
 import { createHash } from "node:crypto";
@@ -303,10 +303,21 @@ export function isMultiplayerToolName(toolName: string, mcpNamespace = "multipla
 export interface OpenCodeMcpLocalConfig {
   type: "local";
   command: string[];
+  disabled?: boolean;
+}
+
+export interface OpenCodeV1McpLocalConfig {
+  type: "local";
+  command: string[];
   enabled: boolean;
 }
 
 export const MULTIPLAYER_MCP_CONFIG: OpenCodeMcpLocalConfig = {
+  type: "local",
+  command: ["mp-outpost", "mcp"],
+};
+
+export const MULTIPLAYER_V1_MCP_CONFIG: OpenCodeV1McpLocalConfig = {
   type: "local",
   command: ["mp-outpost", "mcp"],
   enabled: true,

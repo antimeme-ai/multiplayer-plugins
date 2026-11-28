@@ -358,7 +358,7 @@ class TestMultiHostPlugins(unittest.TestCase):
             self.assertFalse(any("mpinv1_" in json.dumps(c) for c in calls))
             self.assertFalse(any("--ack" in c["args"] for c in calls))
 
-    def test_opencode_plugin_exports_only_initializer_and_enforces_secret_boundary(self) -> None:
+    def test_opencode_plugin_supports_v2_and_v1_and_enforces_secret_boundary(self) -> None:
         synth_rk = _make_synthetic_recovery_key(0x52)
         b64_secret = base64.b64encode(b"mpinv1_" + b"A" * 44).decode("ascii")
         b64_mpkey = base64.b64encode(b"MPKEY1\x00payload").decode("ascii")
@@ -366,13 +366,24 @@ class TestMultiHostPlugins(unittest.TestCase):
             f"""
             import assert from "node:assert/strict";
             import serverPlugin from "./adapters/opencode/src/index.ts";
-            import {{ MULTIPLAYER_MCP_CONFIG, isMultiplayerToolName }} from "./adapters/opencode/src/security.ts";
+            import {{
+              MULTIPLAYER_MCP_CONFIG,
+              MULTIPLAYER_V1_MCP_CONFIG,
+              isMultiplayerToolName,
+            }} from "./adapters/opencode/src/security.ts";
 
-            // OpenCode v2 contract: default export is {{ id: string, setup(ctx) }}
+            // Dual OpenCode contract (migrate-v1.mdx): default export exposes {{ id, setup(ctx), server(ctx) }}
             assert.equal(serverPlugin.id, "antimeme.multiplayer");
             assert.equal(typeof serverPlugin.setup, "function");
+            assert.equal(typeof serverPlugin.server, "function");
             assert.equal(isMultiplayerToolName("party_listen"), true);
 
+            // V2 Mcp.LocalConfig must not include V1-only `enabled` field
+            assert.equal(Object.hasOwn(MULTIPLAYER_MCP_CONFIG, "enabled"), false);
+            assert.deepEqual(MULTIPLAYER_MCP_CONFIG, {{ type: "local", command: ["mp-outpost", "mcp"] }});
+            assert.deepEqual(MULTIPLAYER_V1_MCP_CONFIG, {{ type: "local", command: ["mp-outpost", "mcp"], enabled: true }});
+
+            // --- OpenCode v2 (>= 2.0) path ---
             const mcpMap = new Map();
             const toolHooks = new Map();
             const sessionHooks = new Map();
@@ -382,12 +393,18 @@ class TestMultiHostPlugins(unittest.TestCase):
                   fn({{
                     get: (k) => mcpMap.get(k),
                     set: (k, v) => mcpMap.set(k, v),
-                    list: () => mcpMap.entries(),
+                    list: () => [...mcpMap.entries()],
                   }});
                 }},
               }},
               tool: {{
-                hook(name, fn) {{ toolHooks.set(name, fn); }},
+                hook(name, fn) {{
+                  // Mirror real OpenCode v2 adapter: only "execute.before" and "execute.after" exist
+                  if (name !== "execute.before" && name !== "execute.after") {{
+                    throw new TypeError(`Unknown OpenCode v2 tool hook: ${{name}}`);
+                  }}
+                  toolHooks.set(name, fn);
+                }},
               }},
               session: {{
                 hook(name, fn) {{ sessionHooks.set(name, fn); }},
@@ -395,71 +412,132 @@ class TestMultiHostPlugins(unittest.TestCase):
             }});
 
             assert.deepEqual(mcpMap.get("multiplayer"), MULTIPLAYER_MCP_CONFIG);
+            assert.equal(toolHooks.has("execute.before"), true);
+            assert.equal(toolHooks.has("tool.before"), false);
 
-            // Preserves user customization (including enabled: false) on re-setup
-            mcpMap.set("multiplayer", {{ type: "local", command: ["/custom/mp-outpost", "mcp"], enabled: false }});
+            // Preserves user customization (including disabled: true) on re-setup
+            mcpMap.set("multiplayer", {{ type: "local", command: ["/custom/mp-outpost", "mcp"], disabled: true }});
             await serverPlugin.setup({{
               mcp: {{
                 transform(fn) {{
                   fn({{
                     get: (k) => mcpMap.get(k),
                     set: (k, v) => mcpMap.set(k, v),
-                    list: () => mcpMap.entries(),
+                    list: () => [...mcpMap.entries()],
                   }});
                 }},
               }},
             }});
-            assert.equal(mcpMap.get("multiplayer").enabled, false);
+            assert.equal(mcpMap.get("multiplayer").disabled, true);
             assert.equal(mcpMap.get("multiplayer").command[0], "/custom/mp-outpost");
 
-            // Session context hook injects provenance guidance once
+            // V2 session context hook pushes a valid SystemPart {{ type: "text", text }} once
             const sysOut = {{ system: [] }};
             await sessionHooks.get("context")(sysOut);
             await sessionHooks.get("context")(sysOut);
             assert.equal(sysOut.system.length, 1);
+            assert.equal(sysOut.system[0].type, "text");
             assert.ok(sysOut.system[0].text.includes("is_browser=true"));
             assert.ok(sysOut.system[0].text.includes("e2ee_mode"));
 
-            const beforeHook = toolHooks.get("tool.before");
+            const beforeHook = toolHooks.get("execute.before");
             // Strengthened secret boundary: recovery key, guest token, credential key, PEM END,
             // base64-wrapped secrets, depth > 8 fail-closed, dict key, and #fragment URL.
             const rk = {synth_rk!r};
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_party_send", input: {{ party_id: 1, body: "backup " + rk }} }}),
+              () => beforeHook({{ tool: "multiplayer_party_send", input: {{ party_id: 1, body: "backup " + rk }} }}),
               (err) => err.message.includes("recovery_key") && !err.message.includes(rk),
             );
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_party_send", input: {{ device_secret: "0123456789abcdef0123456789abcdef" }} }}),
+              () => beforeHook({{ tool: "multiplayer_party_send", input: {{ device_secret: "0123456789abcdef0123456789abcdef" }} }}),
               /device_credential/,
             );
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_party_send", input: {{ body: "-----END ED25519 PRIVATE KEY-----" }} }}),
+              () => beforeHook({{ tool: "multiplayer_party_send", input: {{ body: "-----END ED25519 PRIVATE KEY-----" }} }}),
               /private_key_pem/,
             );
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_board_post", input: {{ party_id: 1, room_scope: "s", payload_b64: {b64_secret!r} }} }}),
+              () => beforeHook({{ tool: "multiplayer_board_post", input: {{ party_id: 1, room_scope: "s", payload_b64: {b64_secret!r} }} }}),
               /invite_token/,
             );
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_board_post", input: {{ party_id: 1, room_scope: "s", payload_b64: {b64_mpkey!r} }} }}),
+              () => beforeHook({{ tool: "multiplayer_board_post", input: {{ party_id: 1, room_scope: "s", payload_b64: {b64_mpkey!r} }} }}),
               /recovery_file/,
             );
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_party_send", input: {{ party_id: 1, body: "join https://clank.party/i/42#SECRETFRAG99" }} }}),
+              () => beforeHook({{ tool: "multiplayer_party_send", input: {{ party_id: 1, body: "join https://clank.party/i/42#SECRETFRAG99" }} }}),
               /invite_url_fragment/,
             );
             // Deeply nested object (>8) fails closed instead of silent pass
             let deep = {{ leaf: "ok" }};
             for (let i = 0; i < 10; i++) deep = {{ nested: deep }};
             await assert.rejects(
-              () => beforeHook({{ name: "multiplayer_party_send", input: deep }}),
+              () => beforeHook({{ tool: "multiplayer_party_send", input: deep }}),
               /nesting_depth_exceeded/,
             );
 
             // party_join.target allows #fragment URL over MCP stdio, and clean calls pass
-            await beforeHook({{ name: "multiplayer_party_join", input: {{ target: "https://clank.party/i/42#SECRETFRAG99" }} }});
-            await beforeHook({{ name: "multiplayer_party_send", input: {{ body: "hello" }} }});
-            await beforeHook({{ name: "read_file", input: {{ path: "README.md" }} }});
+            await beforeHook({{ tool: "multiplayer_party_join", input: {{ target: "https://clank.party/i/42#SECRETFRAG99" }} }});
+            await beforeHook({{ tool: "multiplayer_party_send", input: {{ body: "hello" }} }});
+            await beforeHook({{ tool: "read_file", input: {{ path: "README.md" }} }});
+
+            // --- OpenCode v1 (>= 1.18.29) path ---
+            const v1Logs = [];
+            const v1Hooks = await serverPlugin.server({{
+              client: {{
+                app: {{
+                  log(entry) {{ v1Logs.push(entry); }},
+                }},
+              }},
+            }});
+            const v1Cfg = {{}};
+            await v1Hooks.config(v1Cfg);
+            assert.deepEqual(v1Cfg.mcp.multiplayer, MULTIPLAYER_V1_MCP_CONFIG);
+
+            // V1 preserves user override (including enabled: false)
+            const v1CustomCfg = {{
+              mcp: {{ multiplayer: {{ type: "local", command: ["/custom/mp-outpost", "mcp"], enabled: false }} }},
+            }};
+            await v1Hooks.config(v1CustomCfg);
+            assert.equal(v1CustomCfg.mcp.multiplayer.enabled, false);
+            assert.equal(v1CustomCfg.mcp.multiplayer.command[0], "/custom/mp-outpost");
+
+            // V1 event hook logs debug on session.created without throwing when client is absent
+            await v1Hooks.event({{ event: {{ type: "session.created" }} }});
+            assert.ok(v1Logs.some((e) => e.body?.level === "debug"));
+
+            // V1 tool.execute.before enforces secret boundary without echoing secret
+            await assert.rejects(
+              () => v1Hooks["tool.execute.before"](
+                {{ tool: "multiplayer_party_send" }},
+                {{ args: {{ party_id: 1, body: "backup " + rk }} }},
+              ),
+              (err) => err.message.includes("recovery_key") && !err.message.includes(rk),
+            );
+            await assert.rejects(
+              () => v1Hooks["tool.execute.before"](
+                {{ tool: "multiplayer_party_send" }},
+                {{ args: {{ party_id: 1, body: "join https://clank.party/i/42#SECRETFRAG99" }} }},
+              ),
+              /invite_url_fragment/,
+            );
+            await v1Hooks["tool.execute.before"](
+              {{ tool: "multiplayer_party_join" }},
+              {{ args: {{ target: "https://clank.party/i/42#SECRETFRAG99" }} }},
+            );
+            await v1Hooks["tool.execute.before"](
+              {{ tool: "multiplayer_party_send" }},
+              {{ args: {{ body: "hello from v1" }} }},
+            );
+
+            // V1 experimental.chat.system.transform injects provenance guidance once
+            const v1Sys = {{ system: [] }};
+            await v1Hooks["experimental.chat.system.transform"]({{}}, v1Sys);
+            await v1Hooks["experimental.chat.system.transform"]({{}}, v1Sys);
+            assert.equal(v1Sys.system.length, 1);
+            assert.ok(v1Sys.system[0].includes("is_browser=true"));
+            assert.ok(v1Sys.system[0].includes("e2ee_mode"));
+
             console.log("OPENCODE_OK");
             """
         )

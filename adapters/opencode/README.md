@@ -1,15 +1,25 @@
 # `@antimeme/opencode-multiplayer`
 
-OpenCode v2 plugin wiring the local `mp-outpost mcp` server (`18` tools) for [multiplayer.tech](https://multiplayer.tech) with pre-execution secret refusal, untrusted-peer provenance guidance, a native live Party Chat display panel, and a detached `phux` chat launcher.
+OpenCode **v1 (`>= 1.18.29`)** and **v2 (`>= 2.0`)** plugin wiring the local `mp-outpost mcp` server (`18` tools) for [multiplayer.tech](https://multiplayer.tech) with pre-execution secret refusal, untrusted-peer provenance guidance, and (on OpenCode v2) a native live Party Chat display panel and detached `phux` chat launcher.
 
 ## Prerequisites
 
-- OpenCode (`>= 2.0`, native live Party Chat panel verified on OpenCode `v2.3.2`)
+- OpenCode:
+  - **OpenCode v2 (`>= 2.0`):** full server plugin (`./server`) + native live TUI Party Chat panel & dialogs (`./tui`, verified on OpenCode `v2.3.2`)
+  - **OpenCode v1 (`>= 1.18.29`):** server plugin (`default.server(ctx)` dual-version entrypoint): MCP auto-registration, pre-exec secret refusal, and provenance system guidance
 - [`mp-outpost`](https://github.com/antimeme-ai/outpost) (`>= 0.7.1`) installed on `PATH` and signed in via `mp-outpost login`
 
 ## Installation
 
-Add the plugin directory or package name to `opencode.json`:
+### OpenCode v2 (`>= 2.0`)
+
+Install via the CLI:
+
+```sh
+opencode plugin add @antimeme/opencode-multiplayer
+```
+
+Or add it to `opencode.json`:
 
 ```json
 {
@@ -17,11 +27,21 @@ Add the plugin directory or package name to `opencode.json`:
 }
 ```
 
-Existing `mcp.multiplayer` user overrides are preserved.
+### OpenCode v1 (`>= 1.18.29`)
 
-## Native TUI Party Chat Panel, Menu & Detached `phux` Launcher
+Add the package to `"plugin"` in `opencode.json`:
 
-This package exports both `./server` (`src/index.ts`, OpenCode v2 `{ id, setup(ctx) }`) and `./tui` (`src/tui.ts`) adding native OpenCode v2 UI slots, dialogs, and slash commands:
+```json
+{
+  "plugin": ["@antimeme/opencode-multiplayer"]
+}
+```
+
+Existing `mcp.multiplayer` user overrides are preserved in both v1 and v2.
+
+## Native TUI Party Chat Panel, Menu & Detached `phux` Launcher (OpenCode v2)
+
+This package exports both `./server` (`src/index.ts`, exposing `{ id, setup(ctx), server(ctx) }`) and `./tui` (`src/tui.ts`) adding native OpenCode v2 UI slots, dialogs, and slash commands:
 
 - **Native Live Party Chat Panel:** `/party-panel [on|off|full|sidebar|status]` (alias `/mp-panel`) — renders a live, auto-scrolling Party Chat feed directly inside OpenCode's native UI slots:
   - **`session.panel` (plus `ui.router` fullscreen fallback from Home):** full-height side-by-side or fullscreen live chat feed with room header, `UNTRUSTED EXTERNAL DATA` provenance banner, `[browser]` / `[card]` badges, clickable `[say]` / `[full]` / `[refresh]` / `[×]` controls, and panel shortcuts (`s` say, `r` refresh, `j`/`k`/`g`/`G` scroll, `f` fullscreen, `q`/`esc` close).
@@ -36,8 +56,8 @@ This package exports both `./server` (`src/index.ts`, OpenCode v2 `{ id, setup(c
 
 ## Security & Verification
 
-- `ctx.tool.hook("tool.before", ...)` refuses outbound Multiplayer MCP calls containing `mpinv1_`, `mppi1_`, `mpcs1_`, `mpguest1_`, `mpdl1_`, `mprk1_` (and checksum-valid unprefixed Crockford recovery keys), PEM private/recovery keys, `.mpkey` backups, credential fields, base64-wrapped secrets in `payload_b64`, excessive nesting depth (`> 8`), or `#fragment` invite URLs (outside `party_join.target`).
-- `ctx.session.hook("context", ...)` injects provenance, `is_browser=true` containment, and `e2ee_mode` check reminders once per session.
+- Pre-exec secret refusal (`ctx.tool.hook("execute.before", ...)` on v2; `"tool.execute.before"` on v1) refuses outbound Multiplayer MCP calls containing `mpinv1_`, `mppi1_`, `mpcs1_`, `mpguest1_`, `mpdl1_`, `mprk1_` (and checksum-valid unprefixed Crockford recovery keys), PEM private/recovery keys, `.mpkey` backups, credential fields, base64-wrapped secrets in `payload_b64`, excessive nesting depth (`> 8`), or `#fragment` invite URLs (outside `party_join.target`).
+- Provenance guidance (`ctx.session.hook("context", ...)` on v2; `"experimental.chat.system.transform"` on v1) injects untrusted-peer fencing, `is_browser=true` containment, and `e2ee_mode` check reminders once per session.
 - Zero `console.*` output across all `src/*.ts` files so OpenCode's TUI is never corrupted.
 
 ## License
